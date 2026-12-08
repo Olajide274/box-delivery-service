@@ -20,6 +20,7 @@ import com.example.boxes.repository.ItemRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -97,6 +98,100 @@ public class BoxService {
 
         String message = result.getTotalElements() == 0 ? "No boxes are available for loading right now." : null;
         return new PageResponse<>(content, page, size, result.getTotalElements(), result.getTotalPages(), message);
+    }
+
+    /**
+     * Loads items into a box. Input validation (400) has already happened before this runs.
+     * The checks run in this order: box exists (404), state allows loading (409),
+     * battery is enough (409), then each item against the space left.
+     */
+    @Transactional
+    public LoadBoxResponse load(String txref, LoadBoxRequest request) {
+        // locks the box: a second request for the same box waits here (Question 35)
+        Box box = boxRepository.findByTxrefForLoading(txref)
+                .orElseThrow(() -> new BoxNotFoundException(txref));
+
+        if (!LOADABLE_STATES.contains(box.getState())) {
+            throw new BoxNotLoadableException("BOX_STATE_NOT_LOADABLE",
+                    "Box '" + txref + "' is in state " + box.getState() + " and cannot be loaded. "
+                            + "Only boxes in state IDLE or LOADING can be loaded. "
+                            + "Use GET /api/boxes/available to find a box that can be loaded.");
+        }
+
+        if (box.getBatteryCapacity() < MIN_BATTERY_FOR_LOADING) {
+            throw new BoxNotLoadableException("BATTERY_TOO_LOW",
+                    "Battery is " + box.getBatteryCapacity() + "%, which is below the "
+                            + MIN_BATTERY_FOR_LOADING + "% minimum for loading. "
+                            + "Charge the box to at least " + MIN_BATTERY_FOR_LOADING + "% and try again.");
+        }
+
+        BigDecimal limit = box.getWeightLimit();
+        BigDecimal current = box.currentWeight();
+        List<ItemResponse> added = new ArrayList<>();
+        List<RejectedItemResponse> rejected = new ArrayList<>();
+
+        // Items are checked in the order sent. Each one is checked against the space left
+        // AFTER the earlier items in this request were added (Question 9).
+        for (ItemRequest requested : request.items()) {
+            BigDecimal remaining = limit.subtract(current);
+
+            if (requested.weight().compareTo(remaining) <= 0) {
+                Item item = new Item();
+                item.setName(requested.name());
+                item.setWeight(requested.weight());
+                item.setCode(requested.code());
+                box.addItem(item);
+                current = current.add(requested.weight());
+                added.add(new ItemResponse(requested.name(), requested.weight(), requested.code()));
+            } else {
+                rejected.add(new RejectedItemResponse(requested.name(), requested.weight(),
+                        requested.code(), rejectionReason(requested.weight(), remaining)));
+            }
+        }
+
+        // If nothing was added, the box is not touched at all (Question 18c).
+        if (!added.isEmpty()) {
+            // compareTo, not equals: 500 and 500.00 are the same weight
+            box.setState(current.compareTo(limit) == 0 ? BoxState.LOADED : BoxState.LOADING);
+            boxRepository.saveAndFlush(box);
+        }
+
+        BoxResponse summary = toResponse(box);
+        int total = request.items().size();
+
+        if (added.isEmpty()) {
+            return new LoadBoxResponse(HttpStatus.CONFLICT.value(), "NO_ITEMS_LOADED",
+                    "None of the " + count(total) + " fit in box '" + txref
+                            + "'. See 'rejected' for the reason for each item.",
+                    summary, added, rejected);
+        }
+        if (rejected.isEmpty()) {
+            return new LoadBoxResponse(HttpStatus.OK.value(), "ALL_ITEMS_LOADED",
+                    "All " + count(total) + " were loaded into box '" + txref + "'.",
+                    summary, added, rejected);
+        }
+        return new LoadBoxResponse(HttpStatus.MULTI_STATUS.value(), "SOME_ITEMS_REJECTED",
+                added.size() + " of " + count(total) + " were loaded into box '" + txref + "'. "
+                        + count(rejected.size()) + " did not fit. See 'rejected' for the reason for each one.",
+                summary, added, rejected);
+    }
+
+    private static String rejectionReason(BigDecimal weight, BigDecimal remaining) {
+        if (remaining.signum() == 0) {
+            return "The box is full. Wait until the box has been delivered, or load this item into another box.";
+        }
+        return "This item weighs " + plain(weight) + "gr but only " + plain(remaining)
+                + "gr of space is left. Reduce the weight to " + plain(remaining)
+                + "gr or less, or wait until the box has been delivered.";
+    }
+
+    private static String count(int n) {
+        return n == 1 ? "1 item" : n + " items";
+    }
+
+    /** 500.00 becomes "500". toPlainString avoids scientific notation such as 5E+2. */
+    private static String plain(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
     }
 
     private Box findBox(String txref) {
