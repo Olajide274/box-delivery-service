@@ -26,6 +26,9 @@ Communication with the physical box is out of scope.
 - `code`: 1 to 20 characters. Upper case letters, numbers and `_` only.
 - `weight`: in grams, minimum 1.00, at most 2 decimal places.
 - Weights are handled exactly (`BigDecimal`), so there are no rounding errors.
+- Weights in responses are shown in their shortest form, without trailing
+  zeros (`500`, `350.5`, `12`). A client may send `500.00`, and it is
+  returned as `500`.
 
 ### Loading
 - A box can be loaded only if its state is `IDLE` or `LOADING`.
