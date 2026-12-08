@@ -161,18 +161,16 @@ public class BoxService {
 
         if (added.isEmpty()) {
             return new LoadBoxResponse(HttpStatus.CONFLICT.value(), "NO_ITEMS_LOADED",
-                    "None of the " + count(total) + " fit in box '" + txref
-                            + "'. See 'rejected' for the reason for each item.",
+                    noneFitMessage(total, txref),
                     summary, added, rejected);
         }
         if (rejected.isEmpty()) {
             return new LoadBoxResponse(HttpStatus.OK.value(), "ALL_ITEMS_LOADED",
-                    "All " + count(total) + " were loaded into box '" + txref + "'.",
+                    allLoadedMessage(total, txref),
                     summary, added, rejected);
         }
         return new LoadBoxResponse(HttpStatus.MULTI_STATUS.value(), "SOME_ITEMS_REJECTED",
-                added.size() + " of " + count(total) + " were loaded into box '" + txref + "'. "
-                        + count(rejected.size()) + " did not fit. See 'rejected' for the reason for each one.",
+                someRejectedMessage(added.size(), total, rejected.size(), txref),
                 summary, added, rejected);
     }
 
@@ -183,6 +181,23 @@ public class BoxService {
         return "This item weighs " + plain(weight) + "gr but only " + plain(remaining)
                 + "gr of space is left. Reduce the weight to " + plain(remaining)
                 + "gr or less, or wait until the box has been delivered.";
+    }
+
+    private static String noneFitMessage(int total, String txref) {
+        String start = total == 1 ? "The item does not fit" : "None of the " + total + " items fit";
+        return start + " in box '" + txref + "'. See 'rejected' for the reason"
+                + (total == 1 ? "." : " for each item.");
+    }
+
+    private static String allLoadedMessage(int total, String txref) {
+        return total == 1
+                ? "The item was loaded into box '" + txref + "'."
+                : "All " + total + " items were loaded into box '" + txref + "'.";
+    }
+
+    private static String someRejectedMessage(int added, int total, int rejected, String txref) {
+        return added + " of " + total + " items were loaded into box '" + txref + "'. "
+                + count(rejected) + " did not fit. See 'rejected' for the reason for each one.";
     }
 
     private static String count(int n) {
